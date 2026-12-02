@@ -48,7 +48,7 @@ dev = [
     "invoke==3.0.3",
     "pytest-timeout==2.4.0",
     "ruff>=0.15.14",
-    "mypy",
+    "ty",
     "types-PyYAML",
     "atheris==2.3.0; python_version <= '3.11'",
     # Documentation
@@ -110,8 +110,8 @@ include = [
 [tool.hatch.build.targets.wheel]
 packages = ["python_multipart", "multipart"]
 
-[tool.mypy]
-strict = true
+[tool.ty.rules]
+unused-ignore-comment = "error"
 
 [tool.ruff]
 line-length = 120

@@ -380,12 +380,12 @@ class TestBaseParser(unittest.TestCase):
             nonlocal called
             called += 1
 
-        self.b.set_callback("foo", on_foo)  # type: ignore[arg-type]
-        self.b.callback("foo")  # type: ignore[arg-type]
+        self.b.set_callback("foo", on_foo)  # ty: ignore[invalid-argument-type]
+        self.b.callback("foo")  # ty: ignore[invalid-argument-type]
         self.assertEqual(called, 1)
 
-        self.b.set_callback("foo", None)  # type: ignore[arg-type]
-        self.b.callback("foo")  # type: ignore[arg-type]
+        self.b.set_callback("foo", None)  # ty: ignore[invalid-argument-type]
+        self.b.callback("foo")  # ty: ignore[invalid-argument-type]
         self.assertEqual(called, 1)
 
         self.b.set_callback("data", on_data)
@@ -666,7 +666,7 @@ class TestOctetStreamParser(unittest.TestCase):
 
     def test_invalid_max_size(self) -> None:
         with self.assertRaises(ValueError):
-            q = OctetStreamParser(max_size="foo")  # type: ignore[arg-type]
+            q = OctetStreamParser(max_size="foo")  # ty: ignore[invalid-argument-type]
 
 
 class TestBase64Decoder(unittest.TestCase):
@@ -925,7 +925,7 @@ def test_multipart_opening_boundary_max_size() -> None:
         max_size=max_size,
     )
     assert parser.write(data) == max_size
-    parser.max_size = len(data)  # type: ignore[assignment]  # mypy narrows max_size to float & Number.
+    parser.max_size = len(data)
     assert parser.write(data[max_size:]) == len(data) - max_size
     parser.finalize()
     assert events == ["begin", "end"]
@@ -1779,7 +1779,7 @@ class TestFormParser(unittest.TestCase):
 
     def test_invalid_max_size_multipart(self) -> None:
         with self.assertRaises(ValueError):
-            MultipartParser(b"bound", max_size="foo")  # type: ignore[arg-type]
+            MultipartParser(b"bound", max_size="foo")  # ty: ignore[invalid-argument-type]
 
     def test_boundary_too_long(self) -> None:
         with self.assertRaisesRegex(FormParserError, "Boundary length 257 exceeds maximum of 256"):
