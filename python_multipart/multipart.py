@@ -706,9 +706,9 @@ class BaseParser:
                          exist).
         """
         if new_func is None:
-            self.callbacks.pop("on_" + name, None)  # type: ignore[misc]
+            self.callbacks.pop("on_" + name, None)  # ty: ignore[no-matching-overload]
         else:
-            self.callbacks["on_" + name] = new_func  # type: ignore[literal-required]
+            self.callbacks["on_" + name] = new_func  # ty: ignore[invalid-typed-dict-key]
 
     def close(self) -> None:
         pass  # pragma: no cover
@@ -1084,7 +1084,7 @@ class MultipartParser(BaseParser):
 
         if not isinstance(max_size, Number) or max_size < 1:
             raise ValueError("max_size must be a positive number, not %r" % max_size)
-        self.max_size = max_size
+        self.max_size: int | float = max_size
         self._current_size = 0
 
         self.max_header_count = max_header_count
@@ -1696,7 +1696,7 @@ class FormParser:
 
         # Set configuration options.
         self.config: FormParserConfig = self.DEFAULT_CONFIG.copy()
-        self.config.update(config)  # type: ignore[typeddict-item]
+        self.config.update(config)  # ty: ignore[invalid-argument-type]
 
         parser: OctetStreamParser | MultipartParser | QuerystringParser | None = None
 

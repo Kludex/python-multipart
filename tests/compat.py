@@ -5,11 +5,13 @@ import os
 import re
 import sys
 import types
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import Any
+
+_T = TypeVar("_T", bound=type)
 
 
 def ensure_in_path(path: str) -> None:
@@ -113,5 +115,5 @@ class ParametrizingMetaclass(type):
 
 
 # This is a class decorator that actually applies the above metaclass.
-def parametrize_class(klass: type) -> type:
-    return ParametrizingMetaclass(klass.__name__, klass.__bases__, klass.__dict__)
+def parametrize_class(klass: _T) -> _T:
+    return cast(_T, ParametrizingMetaclass(klass.__name__, klass.__bases__, klass.__dict__))
