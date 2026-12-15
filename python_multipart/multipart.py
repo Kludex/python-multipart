@@ -1101,6 +1101,8 @@ class MultipartParser(BaseParser):
             boundary = boundary.encode("latin-1")
         if len(boundary) > MAX_BOUNDARY_LENGTH:
             raise FormParserError(f"Boundary length {len(boundary)} exceeds maximum of {MAX_BOUNDARY_LENGTH}")
+        if b"\r" in boundary or b"\n" in boundary:
+            raise FormParserError("Boundary must not contain CR or LF")
         self.boundary = b"\r\n--" + boundary
         self._boundary_re: re.Pattern[bytes] | None = None
 
