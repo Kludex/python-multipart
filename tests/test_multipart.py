@@ -582,6 +582,19 @@ class TestQuerystringParser(unittest.TestCase):
 
             self.assert_fields((b"foo", b"bar"), (b"another", b"asdf"))
 
+    def test_multiple_duplicate_separators_splits(self) -> None:
+        data = b"&&&foo=bar&&&&another=asdf&&&"
+        for first, last in split_all(data):
+            self.reset()
+            self.p.write(first)
+            self.p.write(last)
+            self.assert_fields((b"foo", b"bar"), (b"another", b"asdf"))
+
+        self.reset()
+        for idx in range(len(data)):
+            self.p.write(data[idx : idx + 1])
+        self.assert_fields((b"foo", b"bar"), (b"another", b"asdf"))
+
     def test_strict_parsing_fail_no_value(self) -> None:
         self.p.strict_parsing = True
         with self.assertRaises(QuerystringParseError) as cm:
@@ -866,7 +879,7 @@ def split_all(val: bytes) -> Iterator[tuple[bytes, bytes]]:
     will give:
         ([1], [2,3,4]), ([1,2], [3,4]), ([1,2,3], [4])
     """
-    for i in range(1, len(val) - 1):
+    for i in range(1, len(val)):
         yield (val[:i], val[i:])
 
 
@@ -929,6 +942,58 @@ def test_multipart_opening_boundary_max_size() -> None:
     assert parser.write(data[max_size:]) == len(data) - max_size
     parser.finalize()
     assert events == ["begin", "end"]
+
+
+def test_multipart_near_delimiter_and_padding_callbacks_and_max_size() -> None:
+    payload = b"x\r\n--bX\r\n--b\rX\r\n--b-X\r\n--b\r"
+    data = b"--b\r\n\r\n" + payload + b"\r\n--b \t  \r\n\r\nsecond\r\n--b--\r\n"
+
+    def parse(chunks: list[bytes], *, max_size: int | None = None) -> list[tuple[str, bytes]]:
+        events: list[tuple[str, bytes]] = []
+        callbacks: MultipartCallbacks = {
+            "on_part_begin": lambda: events.append(("part_begin", b"")),
+            "on_part_data": lambda d, s, e: events.append(("part_data", d[s:e])),
+            "on_part_end": lambda: events.append(("part_end", b"")),
+            "on_headers_finished": lambda: events.append(("headers_finished", b"")),
+            "on_end": lambda: events.append(("end", b"")),
+        }
+        parser = MultipartParser(b"b", callbacks, max_size=float("inf") if max_size is None else max_size)
+        if max_size is not None:
+            assert len(chunks) == 1
+            assert parser.write(chunks[0]) == max_size
+            parser.max_size = len(chunks[0])
+            assert parser.write(chunks[0][max_size:]) == len(chunks[0]) - max_size
+        else:
+            for chunk in chunks:
+                parser.write(chunk)
+        parser.finalize()
+        merged: list[tuple[str, bytes]] = []
+        for name, value in events:
+            if merged and value and merged[-1][0] == name:
+                merged[-1] = (name, merged[-1][1] + value)
+            else:
+                merged.append((name, value))
+        return merged
+
+    expected = [
+        ("part_begin", b""),
+        ("headers_finished", b""),
+        ("part_data", payload),
+        ("part_end", b""),
+        ("part_begin", b""),
+        ("headers_finished", b""),
+        ("part_data", b"second"),
+        ("part_end", b""),
+        ("end", b""),
+    ]
+    assert parse([data]) == expected
+    for first, last in split_all(data):
+        assert parse([first, last]) == expected
+    assert parse([data[i : i + 1] for i in range(len(data))]) == expected
+
+    # Truncate via max_size inside near-delimiter data and inside boundary padding.
+    for cut in (len(b"--b\r\n\r\nx\r\n--bX\r\n--b"), len(b"--b\r\n\r\n" + payload + b"\r\n--b \t")):
+        assert parse([data], max_size=cut) == expected
 
 
 def test_multipart_events_do_not_depend_on_chunk_boundaries() -> None:
@@ -1455,11 +1520,57 @@ class TestFormParser(unittest.TestCase):
         with self.assertRaisesRegex(MultipartParseError, "Maximum header size exceeded"):
             self.f.write(payload)
 
-    @parametrize("rest", [b"x", b"\rx"])
+    @parametrize("rest", [b"x", b"\rx", b"   \tx"])
     def test_multipart_boundary_padding_without_crlf(self, rest: bytes) -> None:
         self.make("poc")
-        with self.assertRaisesRegex(MultipartParseError, "after boundary padding"):
-            self.f.write(b'--poc\r\nContent-Disposition: form-data; name="a"\r\n\r\nfirst\r\n--poc ' + rest)
+        prefix = b'--poc\r\nContent-Disposition: form-data; name="a"\r\n\r\nfirst\r\n--poc '
+        with self.assertRaisesRegex(MultipartParseError, "after boundary padding") as cm:
+            self.f.write(prefix + rest)
+        self.assertEqual(cm.exception.offset, len(prefix) + rest.index(b"x"))
+
+    def test_multipart_boundary_padding_splits(self) -> None:
+        body = (
+            b'--b\r\nContent-Disposition: form-data; name="a"\r\n\r\nfirst\r\n'
+            b'--b \t  \t\r\nContent-Disposition: form-data; name="b"\r\n\r\nsecond\r\n--b--\r\n'
+        )
+        for first, last in split_all(body):
+            self.make("b")
+            self.f.write(first)
+            self.f.write(last)
+            self.f.finalize()
+            self.assert_field(b"a", b"first")
+            self.assert_field(b"b", b"second")
+
+        self.make("b")
+        for idx in range(len(body)):
+            self.f.write(body[idx : idx + 1])
+        self.f.finalize()
+        self.assert_field(b"a", b"first")
+        self.assert_field(b"b", b"second")
+
+    def test_multipart_near_delimiter_part_data_splits(self) -> None:
+        payload = b"start\r\n--bX\r\n--b\rX\r\n--b-X\r\n--b\r"
+        body = (
+            b'--b\r\nContent-Disposition: form-data; name="a"\r\n\r\n'
+            + payload
+            + b'\r\n--b\r\nContent-Disposition: form-data; name="c"\r\n\r\n'
+            + b"\r\n--bX\r\n--b-X"
+            + b"\r\n--b--\r\n"
+        )
+        for first, last in split_all(body):
+            self.make("b")
+            self.f.write(first)
+            self.f.write(last)
+            self.f.finalize()
+            self.assert_field(b"a", payload)
+            self.assert_field(b"c", b"\r\n--bX\r\n--b-X")
+
+        self.make("b")
+        for idx in range(len(body)):
+            self.f.write(body[idx : idx + 1])
+        self.f.finalize()
+        self.assert_field(b"a", payload)
+        self.assert_field(b"c", b"\r\n--bX\r\n--b-X")
 
     def test_octet_stream(self) -> None:
         files: list[File] = []
