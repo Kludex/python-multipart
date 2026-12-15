@@ -1454,6 +1454,7 @@ class MultipartParser(BaseParser):
                         i = i0 + boundary_length - 1
                         c = data[i]
                     else:
+                        # Tail may hold a partial boundary; CR only appears at index 0 of an RFC boundary.
                         k = data.rfind(boundary[:1], max(i, length - boundary_length + 1), length)
                         if k != -1 and boundary.startswith(data[k:length]):
                             index = length - k
@@ -1541,8 +1542,9 @@ class MultipartParser(BaseParser):
                             self.callback("end")
                             state = END
                         else:
-                            # No match, so reset index.
+                            # No match, so reset index and clear our flag.
                             index = 0
+                            flags &= ~FLAG_LAST_BOUNDARY
 
                 # Otherwise, our index is 0.  If the previous index is not, it
                 # means we reset something, and we need to take the data we
@@ -1566,10 +1568,8 @@ class MultipartParser(BaseParser):
                         c = data[i]
                     if c == CR:
                         index = 1
-                    else:
-                        msg = "Did not find CRLF after boundary padding at %d" % (i,)
-                        self.logger.warning(msg)
-                        raise MultipartParseError(msg, offset=i)
+                        i += 1
+                        continue
                 elif c == LF:
                     self.callback("part_end")
                     self.callback("part_begin")
@@ -1577,10 +1577,12 @@ class MultipartParser(BaseParser):
                     current_header_size = 0
                     index = 0
                     state = HEADER_FIELD_START
-                else:
-                    msg = "Did not find CRLF after boundary padding at %d" % (i,)
-                    self.logger.warning(msg)
-                    raise MultipartParseError(msg, offset=i)
+                    i += 1
+                    continue
+
+                msg = "Did not find CRLF after boundary padding at %d" % (i,)
+                self.logger.warning(msg)
+                raise MultipartParseError(msg, offset=i)
 
             elif state == END_BOUNDARY:
                 if index == boundary_length - 1:
