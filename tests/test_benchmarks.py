@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.benchmark
 
 BOUNDARY = b"------------------------WqclBHaXe8KIsoSum4zfZ6"
+SHORT_BOUNDARY = b"b"
 CHUNK_SIZE = 64 * 1024
 
 
@@ -76,12 +77,34 @@ FILE_UPLOAD = build_form([build_part(b"file", pattern(PRINTABLE, 8 * 1024 * 1024
 FILE_UPLOAD_CHUNKS = split(FILE_UPLOAD)
 WORSTCASE_BCHAR = build_form([build_part(b"file", pattern(b"\r\n", 1024 * 1024), filename=b"file.bin")])
 WORSTCASE_BCHAR_CHUNKS = split(WORSTCASE_BCHAR)
+BOUNDARY_PADDING = (
+    b"--"
+    + SHORT_BOUNDARY
+    + b'\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--'
+    + SHORT_BOUNDARY
+    + b"\t" * (1024 * 1024)
+    + b'\r\nContent-Disposition: form-data; name="file"; filename="file.bin"\r\n\r\nx\r\n--'
+    + SHORT_BOUNDARY
+    + b"--\r\n"
+)
+BOUNDARY_PADDING_CHUNKS = split(BOUNDARY_PADDING)
+NEAR_DELIMITER = (
+    b"--"
+    + SHORT_BOUNDARY
+    + b'\r\nContent-Disposition: form-data; name="file"; filename="file.bin"\r\n\r\n'
+    + pattern(b"\r\n--" + SHORT_BOUNDARY + b"X", 1024 * 1024)
+    + b"\r\n--"
+    + SHORT_BOUNDARY
+    + b"--\r\n"
+)
+NEAR_DELIMITER_CHUNKS = split(NEAR_DELIMITER)
 
 URLENCODED_LARGE = b"&".join(f"field{i}={'v' * 64}".encode() for i in range(100))
+URLENCODED_DUPLICATE_SEPARATORS = b"a=b" + b"&" * (1024 * 1024)
 
 
-def make_multipart_parser() -> MultipartParser:
-    return MultipartParser(BOUNDARY, MULTIPART_CALLBACKS)
+def make_multipart_parser(boundary: bytes = BOUNDARY) -> MultipartParser:
+    return MultipartParser(boundary, MULTIPART_CALLBACKS)
 
 
 def make_querystring_parser() -> QuerystringParser:
@@ -114,7 +137,27 @@ def test_parse_multipart_worstcase_boundary_chars() -> None:
     parser.finalize()
 
 
+def test_parse_multipart_boundary_padding() -> None:
+    parser = make_multipart_parser(SHORT_BOUNDARY)
+    for chunk in BOUNDARY_PADDING_CHUNKS:
+        parser.write(chunk)
+    parser.finalize()
+
+
+def test_parse_multipart_near_delimiter() -> None:
+    parser = make_multipart_parser(SHORT_BOUNDARY)
+    for chunk in NEAR_DELIMITER_CHUNKS:
+        parser.write(chunk)
+    parser.finalize()
+
+
 def test_parse_querystring_large_form() -> None:
     parser = make_querystring_parser()
     parser.write(URLENCODED_LARGE)
+    parser.finalize()
+
+
+def test_parse_querystring_duplicate_separators() -> None:
+    parser = make_querystring_parser()
+    parser.write(URLENCODED_DUPLICATE_SEPARATORS)
     parser.finalize()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -187,6 +188,9 @@ MAX_BOUNDARY_LENGTH = 256
 recommends boundaries be at most 70 bytes. 256 bytes is generous headroom over
 every HTTP client.
 """
+
+_AMPERSAND_RUN_RE = re.compile(rb"&+")
+_BOUNDARY_PADDING_RE = re.compile(rb"[ \t]+")
 
 
 def _parseparam(s: str) -> list[str]:
@@ -901,17 +905,13 @@ class QuerystringParser(BaseParser):
                 # it as it will be the boundary between fields that's supposed
                 # to be there.
                 if ch == AMPERSAND:
-                    if found_sep:
-                        # If we're parsing strictly, we disallow blank chunks.
-                        if strict_parsing:
-                            raise QuerystringParseError("Skipping duplicate ampersand at %d" % i, offset=i)
-                        else:
-                            self.logger.debug("Skipping duplicate ampersand at %d", i)
-                    else:
-                        # This case is when we're skipping the (first)
-                        # separator between fields, so we just set our flag
-                        # and continue on.
-                        found_sep = True
+                    if found_sep and strict_parsing:
+                        raise QuerystringParseError("Skipping duplicate ampersand at %d" % i, offset=i)
+                    found_sep = True
+                    if not strict_parsing:
+                        match = _AMPERSAND_RUN_RE.match(data, i + 1, length)
+                        if match is not None:
+                            i = match.end() - 1
                 else:
                     # Emit a field-start event, and go to that state.  Also,
                     # reset the "found_sep" flag, for the next time we get to
@@ -1102,6 +1102,7 @@ class MultipartParser(BaseParser):
         if len(boundary) > MAX_BOUNDARY_LENGTH:
             raise FormParserError(f"Boundary length {len(boundary)} exceeds maximum of {MAX_BOUNDARY_LENGTH}")
         self.boundary = b"\r\n--" + boundary
+        self._boundary_re: re.Pattern[bytes] | None = None
 
     def write(self, data: bytes) -> int:
         """Write some data to the parser, which will perform size verification,
@@ -1425,12 +1426,8 @@ class MultipartParser(BaseParser):
                 # If our index is 0, we're starting a new part, so start our
                 # search.
                 if index == 0:
-                    # The most common case is likely to be that the whole
-                    # boundary is present in the buffer.
-                    # Calling `find` is much faster than iterating here.
                     i0 = data.find(boundary, i, length)
                     if i0 >= 0:
-                        # Finish a buffered delimiter without stepping through its CRLF.
                         after = i0 + boundary_length
                         if data.startswith(b"\r\n", after, length):
                             data_callback("part_data", i0)
@@ -1442,20 +1439,24 @@ class MultipartParser(BaseParser):
                             i = after + 2
                             continue
 
-                        # We matched the whole boundary string.
+                        if not (
+                            after == length
+                            or data.startswith((b"--", b" ", b"\t"), after, length)
+                            or (after + 1 == length and data[after] in (CR, HYPHEN))
+                        ):
+                            if self._boundary_re is None:
+                                self._boundary_re = re.compile(re.escape(boundary) + rb"(?=\r\n|--|[ \t]|\r\Z|-\Z|\Z)")
+                            match = self._boundary_re.search(data, after, length)
+                            i0 = match.start() if match is not None else -1
+
+                    if i0 >= 0:
                         index = boundary_length - 1
                         i = i0 + boundary_length - 1
                         c = data[i]
                     else:
-                        # No whole boundary, but the tail may hold a partial one
-                        # that completes in the next chunk. Boundary starts with
-                        # CR, which an RFC boundary contains nowhere else, so the
-                        # last CR in the tail is the only candidate prefix start.
                         k = data.rfind(boundary[:1], max(i, length - boundary_length + 1), length)
                         if k != -1 and boundary.startswith(data[k:length]):
                             index = length - k
-                        # Carry the partial via index; the end-of-chunk flush
-                        # emits the data before it and re-marks the lookbehind.
                         i = length
                         continue
 
@@ -1556,16 +1557,27 @@ class MultipartParser(BaseParser):
                     i -= 1
 
             elif state == BOUNDARY_PADDING:
-                if index == 0 and c == CR:
-                    index = 1
-                elif index == 1 and c == LF:
+                if index == 0:
+                    match = _BOUNDARY_PADDING_RE.match(data, i, length)
+                    if match is not None:
+                        i = match.end()
+                        if i == length:
+                            break
+                        c = data[i]
+                    if c == CR:
+                        index = 1
+                    else:
+                        msg = "Did not find CRLF after boundary padding at %d" % (i,)
+                        self.logger.warning(msg)
+                        raise MultipartParseError(msg, offset=i)
+                elif c == LF:
                     self.callback("part_end")
                     self.callback("part_begin")
                     current_header_count = 0
                     current_header_size = 0
                     index = 0
                     state = HEADER_FIELD_START
-                elif index == 1 or c not in b" \t":
+                else:
                     msg = "Did not find CRLF after boundary padding at %d" % (i,)
                     self.logger.warning(msg)
                     raise MultipartParseError(msg, offset=i)
