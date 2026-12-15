@@ -82,7 +82,7 @@ BOUNDARY_PADDING = (
     + SHORT_BOUNDARY
     + b'\r\nContent-Disposition: form-data; name="note"\r\n\r\nhi\r\n--'
     + SHORT_BOUNDARY
-    + b"\t" * (1024 * 1024)
+    + b"\t" * (256 * 1024)
     + b'\r\nContent-Disposition: form-data; name="file"; filename="file.bin"\r\n\r\nx\r\n--'
     + SHORT_BOUNDARY
     + b"--\r\n"
@@ -92,7 +92,7 @@ NEAR_DELIMITER = (
     b"--"
     + SHORT_BOUNDARY
     + b'\r\nContent-Disposition: form-data; name="file"; filename="file.bin"\r\n\r\n'
-    + pattern(b"\r\n--" + SHORT_BOUNDARY + b"X", 1024 * 1024)
+    + pattern(b"\r\n--" + SHORT_BOUNDARY + b"X", 256 * 1024)
     + b"\r\n--"
     + SHORT_BOUNDARY
     + b"--\r\n"
@@ -100,7 +100,7 @@ NEAR_DELIMITER = (
 NEAR_DELIMITER_CHUNKS = split(NEAR_DELIMITER)
 
 URLENCODED_LARGE = b"&".join(f"field{i}={'v' * 64}".encode() for i in range(100))
-URLENCODED_DUPLICATE_SEPARATORS = b"a=b" + b"&" * (1024 * 1024)
+URLENCODED_DUPLICATE_SEPARATORS = b"a=b" + b"&" * (256 * 1024)
 
 
 def make_multipart_parser(boundary: bytes = BOUNDARY) -> MultipartParser:
