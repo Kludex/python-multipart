@@ -363,6 +363,37 @@ class TestParseOptionsHeader(unittest.TestCase):
 
         self.assertEqual(p, {b"q": b"a\\b"})
 
+    def test_escaped_backslash_before_closing_quote(self) -> None:
+        _, p = parse_options_header(b'form-data; name="x\\\\"; filename="a.txt"')
+        self.assertEqual(p, {b"name": b"x\\", b"filename": b"a.txt"})
+
+        _, p = parse_options_header(b'form-data; name="safe\\\\"; filename="x;name=role;z"')
+        self.assertEqual(p, {b"name": b"safe\\", b"filename": b"x;name=role;z"})
+
+        _, p = parse_options_header(b'multipart/form-data; x="\\\\"; boundary=A; y="; boundary=B; z="')
+        self.assertEqual(p, {b"x": b"\\", b"boundary": b"A", b"y": b"; boundary=B; z="})
+
+    def test_escaped_backslash_followed_by_escaped_quote(self) -> None:
+        _, p = parse_options_header(b'form-data; name="a\\\\\\"b;c"; x=1')
+        self.assertEqual(p, {b"name": b'a\\"b;c', b"x": b"1"})
+
+    def test_backslash_outside_quotes_does_not_escape_opening_quote(self) -> None:
+        _, p = parse_options_header(b'form-data; ignored\\"; name="role"')
+        self.assertNotIn(b"name", p)
+
+    def test_form_parser_file_after_escaped_backslash_name(self) -> None:
+        body = b'--b\r\nContent-Disposition: form-data; name="x\\\\"; filename="a.txt"\r\n\r\ndata\r\n--b--\r\n'
+        fields: list[Field] = []
+        files: list[File] = []
+        parser = FormParser("multipart/form-data", fields.append, files.append, boundary=b"b")
+        parser.write(body)
+        parser.finalize()
+        self.assertEqual(fields, [])
+        self.assertEqual(len(files), 1)
+        self.assertEqual(files[0].field_name, b"x\\")
+        self.assertEqual(files[0].file_name, b"a.txt")
+        files[0].close()
+
 
 class TestBaseParser(unittest.TestCase):
     def setUp(self) -> None:

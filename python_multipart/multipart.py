@@ -191,34 +191,29 @@ every HTTP client.
 
 _AMPERSAND_RUN_RE = re.compile(rb"&+")
 _BOUNDARY_PADDING_RE = re.compile(rb"[ \t]+")
+_UNQUOTE_RE = re.compile(r'\\([\\"])')
 
 
 def _parseparam(s: str) -> list[str]:
-    # Vendored from the standard library's
-    # [`email.message._parseparam`](https://github.com/python/cpython/blob/v3.14.2/Lib/email/message.py#L73-L96)
-    # to split a header into its `;`-separated parts without treating a `;` inside a double-quoted string as a
-    # separator - and without the RFC 2231 decoding that `email.message.Message.get_params` would apply on top.
-    s = ";" + s
     plist: list[str] = []
     start = 0
-    while s.find(";", start) == start:
-        start += 1
-        end = s.find(";", start)
-        ind, diff = start, 0
-        while end > 0:
-            diff += s.count('"', ind, end) - s.count('\\"', ind, end)
-            if diff % 2 == 0:
-                break
-            end, ind = ind, s.find(";", end + 1)
-        if end < 0:
-            end = len(s)
-        i = s.find("=", start, end)
-        if i == -1:
-            f = s[start:end]
-        else:
-            f = s[start:i].rstrip(" \t").lower() + "=" + s[i + 1 : end].lstrip(" \t")
-        plist.append(f.strip(" \t"))
-        start = end
+    in_quotes = False
+    i = 0
+    n = len(s)
+    while i <= n:
+        if i == n or (s[i] == ";" and not in_quotes):
+            eq = s.find("=", start, i)
+            if eq == -1:
+                segment = s[start:i]
+            else:
+                segment = s[start:eq].rstrip(" \t").lower() + "=" + s[eq + 1 : i].lstrip(" \t")
+            plist.append(segment.strip(" \t"))
+            start = i + 1
+        elif s[i] == '"':
+            in_quotes = not in_quotes
+        elif s[i] == "\\" and in_quotes and i + 1 < n:
+            i += 1
+        i += 1
     return plist
 
 
@@ -249,7 +244,9 @@ def parse_options_header(value: str | bytes | None) -> tuple[bytes, dict[bytes, 
         if "*" in key:
             continue
         if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
-            val = val[1:-1].replace("\\\\", "\\").replace('\\"', '"')
+            val = val[1:-1]
+            if "\\" in val:
+                val = _UNQUOTE_RE.sub(r"\1", val)
         # Work around an IE6 bug where the full file path is sent instead of
         # just the filename.
         if key == "filename" and (val[1:3] == ":\\" or val[:2] == "\\\\"):
