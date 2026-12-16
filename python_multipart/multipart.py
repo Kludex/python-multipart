@@ -194,31 +194,27 @@ _BOUNDARY_PADDING_RE = re.compile(rb"[ \t]+")
 
 
 def _parseparam(s: str) -> list[str]:
-    # Vendored from the standard library's
-    # [`email.message._parseparam`](https://github.com/python/cpython/blob/v3.14.2/Lib/email/message.py#L73-L96)
-    # to split a header into its `;`-separated parts without treating a `;` inside a double-quoted string as a
-    # separator - and without the RFC 2231 decoding that `email.message.Message.get_params` would apply on top.
-    s = ";" + s
-    plist: list[str] = []
+    # Split on `;` outside quoted-strings, where a backslash escapes the next character (RFC 9110 §5.6.4).
+    segments: list[str] = []
     start = 0
-    while s.find(";", start) == start:
-        start += 1
-        end = s.find(";", start)
-        ind, diff = start, 0
-        while end > 0:
-            diff += s.count('"', ind, end) - s.count('\\"', ind, end)
-            if diff % 2 == 0:
-                break
-            end, ind = ind, s.find(";", end + 1)
-        if end < 0:
-            end = len(s)
-        i = s.find("=", start, end)
-        if i == -1:
-            f = s[start:end]
-        else:
-            f = s[start:i].rstrip(" \t").lower() + "=" + s[i + 1 : end].lstrip(" \t")
+    quoted = escaped = False
+    for end, char in enumerate(s):
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == ";" and not quoted:
+            segments.append(s[start:end])
+            start = end + 1
+    segments.append(s[start:])
+
+    plist: list[str] = []
+    for segment in segments:
+        key, eq, val = segment.partition("=")
+        f = key.rstrip(" \t").lower() + "=" + val.lstrip(" \t") if eq else segment
         plist.append(f.strip(" \t"))
-        start = end
     return plist
 
 

@@ -363,6 +363,16 @@ class TestParseOptionsHeader(unittest.TestCase):
 
         self.assertEqual(p, {b"q": b"a\\b"})
 
+    def test_quoted_pairs_do_not_change_parameter_boundaries(self) -> None:
+        _, p = parse_options_header(b'form-data; name="safe\\\\"; filename="x;name=role;z"')
+        self.assertEqual(p, {b"name": b"safe\\", b"filename": b"x;name=role;z"})
+
+        _, p = parse_options_header(b'form-data; ignored\\"; name="role"')
+        self.assertNotIn(b"name", p)
+
+        _, p = parse_options_header(b'form-data; x="a\\\\"; name="comment"; y="; name=is_admin; z="')
+        self.assertEqual(p.get(b"name"), b"comment")
+
 
 class TestBaseParser(unittest.TestCase):
     def setUp(self) -> None:
