@@ -1714,6 +1714,12 @@ class FormParser:
         self.config: FormParserConfig = self.DEFAULT_CONFIG.copy()
         self.config.update(config)  # ty: ignore[invalid-argument-type]
 
+        max_fields = self.config["MAX_FIELDS"]
+        max_field_size = self.config["MAX_FIELD_SIZE"]
+        for key, limit in (("MAX_FIELDS", max_fields), ("MAX_FIELD_SIZE", max_field_size)):
+            if not isinstance(limit, (int, float)) or not limit >= 0:
+                raise ValueError(f"{key} must be a non-negative number, not {limit!r}")
+
         parser: OctetStreamParser | MultipartParser | QuerystringParser | None = None
 
         # Depending on the Content-Type, we instantiate the correct parser.
@@ -1750,12 +1756,6 @@ class FormParser:
             )
 
         elif content_type == "application/x-www-form-urlencoded" or content_type == "application/x-url-encoded":
-            max_fields = self.config["MAX_FIELDS"]
-            max_field_size = self.config["MAX_FIELD_SIZE"]
-            for key, limit in (("MAX_FIELDS", max_fields), ("MAX_FIELD_SIZE", max_field_size)):
-                if not isinstance(limit, (int, float)) or not limit >= 0:
-                    raise ValueError(f"{key} must be a non-negative number, not {limit!r}")
-
             name_buffer: list[bytes] = []
             field_count = 0
             field_size = 0
@@ -1828,6 +1828,8 @@ class FormParser:
             f_multi: File | Field | None = None
             writer: File | Field | Base64Decoder | QuotedPrintableDecoder | None = None
             is_file = False
+            field_count = 0
+            field_size = 0
 
             def on_part_begin() -> None:
                 # Reset headers in case this isn't the first part.
@@ -1835,8 +1837,12 @@ class FormParser:
                 headers = {}
 
             def on_part_data(data: bytes, start: int, end: int) -> None:
-                nonlocal writer
+                nonlocal writer, field_size
                 assert writer is not None
+                if not is_file:
+                    field_size += end - start
+                    if field_size > max_field_size:
+                        raise FormParserError(f"Field exceeded maximum size of {max_field_size} bytes.")
                 writer.write(data[start:end])
                 # TODO: check for error here.
 
@@ -1865,7 +1871,7 @@ class FormParser:
                 del header_value[:]
 
             def on_headers_finished() -> None:
-                nonlocal is_file, f_multi, writer
+                nonlocal is_file, f_multi, writer, field_count, field_size
                 # Reset the 'is file' flag.
                 is_file = False
 
@@ -1884,6 +1890,12 @@ class FormParser:
                 content_type_b = headers.get(b"content-type")
                 content_type = content_type_b.decode("latin-1") if content_type_b is not None else None
                 if file_name is None:
+                    field_count += 1
+                    if field_count > max_fields:
+                        raise FormParserError(f"Too many fields. Maximum number of fields is {max_fields}.")
+                    field_size = len(field_name)
+                    if field_size > max_field_size:
+                        raise FormParserError(f"Field exceeded maximum size of {max_field_size} bytes.")
                     f_multi = Field(field_name, content_type=content_type)
                 else:
                     f_multi = File(file_name, field_name, config=self.config, content_type=content_type)

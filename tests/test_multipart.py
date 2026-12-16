@@ -1098,6 +1098,62 @@ def test_invalid_urlencoded_field_limit() -> None:
         FormParser("application/x-www-form-urlencoded", None, None, config={"MAX_FIELDS": -1})
 
 
+@pytest.mark.parametrize(
+    "config,first,second,message",
+    [
+        (
+            {"MAX_FIELDS": 1},
+            b'--b\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n',
+            b'--b\r\nContent-Disposition: form-data; name="b"\r\n\r\n2\r\n--b--\r\n',
+            "Too many fields",
+        ),
+        (
+            {"MAX_FIELD_SIZE": 3},
+            b'--b\r\nContent-Disposition: form-data; name="long"\r\n',
+            b"\r\n1\r\n--b--\r\n",
+            "Field exceeded maximum size of 3 bytes",
+        ),
+        (
+            {"MAX_FIELD_SIZE": 3},
+            b'--b\r\nContent-Disposition: form-data; name="a"\r\n\r\nlo',
+            b"ng\r\n--b--\r\n",
+            "Field exceeded maximum size of 3 bytes",
+        ),
+    ],
+)
+def test_multipart_field_limits(config: dict[str, int], first: bytes, second: bytes, message: str) -> None:
+    parser = FormParser("multipart/form-data", None, None, boundary=b"b", config=config)
+    parser.write(first)
+    with pytest.raises(FormParserError, match=message):
+        parser.write(second)
+
+
+def test_multipart_field_limits_accept_exact_boundaries_and_do_not_limit_files() -> None:
+    fields: list[Field] = []
+    files: list[File] = []
+    parser = FormParser(
+        "multipart/form-data", fields.append, files.append, boundary=b"b", config={"MAX_FIELDS": 2, "MAX_FIELD_SIZE": 3}
+    )
+    body = (
+        b'--b\r\nContent-Disposition: form-data; name="a"\r\n\r\n12\r\n'
+        b'--b\r\nContent-Disposition: form-data; name="bc"\r\n\r\n4\r\n'
+        b'--b\r\nContent-Disposition: form-data; name="upload"; filename="f.txt"\r\n\r\n0123456789\r\n'
+        b"--b--\r\n"
+    )
+    parser.write(body)
+    parser.finalize()
+    assert [(field.field_name, field.value) for field in fields] == [(b"a", b"12"), (b"bc", b"4")]
+    assert len(files) == 1
+    files[0].file_object.seek(0)
+    assert files[0].file_object.read() == b"0123456789"
+    files[0].close()
+
+
+def test_invalid_multipart_field_limit() -> None:
+    with pytest.raises(ValueError, match="MAX_FIELD_SIZE must be a non-negative number"):
+        FormParser("multipart/form-data", None, None, boundary=b"b", config={"MAX_FIELD_SIZE": -1})
+
+
 @parametrize_class
 class TestFormParser(unittest.TestCase):
     def make(self, boundary: str | bytes, config: dict[str, Any] = {}) -> None:
