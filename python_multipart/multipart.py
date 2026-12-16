@@ -191,7 +191,6 @@ every HTTP client.
 
 _AMPERSAND_RUN_RE = re.compile(rb"&+")
 _BOUNDARY_PADDING_RE = re.compile(rb"[ \t]+")
-_UNQUOTE_RE = re.compile(r'\\([\\"])')
 
 
 def _parseparam(s: str) -> list[str]:
@@ -246,9 +245,7 @@ def parse_options_header(value: str | bytes | None) -> tuple[bytes, dict[bytes, 
         if "*" in key:
             continue
         if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
-            val = val[1:-1]
-            if "\\" in val:
-                val = _UNQUOTE_RE.sub(r"\1", val)
+            val = val[1:-1].replace("\\\\", "\\").replace('\\"', '"')
         # Work around an IE6 bug where the full file path is sent instead of
         # just the filename.
         if key == "filename" and (val[1:3] == ":\\" or val[:2] == "\\\\"):
