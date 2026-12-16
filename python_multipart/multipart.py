@@ -195,25 +195,27 @@ _UNQUOTE_RE = re.compile(r'\\([\\"])')
 
 
 def _parseparam(s: str) -> list[str]:
-    plist: list[str] = []
+    # Split on `;` outside quoted-strings, where a backslash escapes the next character (RFC 9110 §5.6.4).
+    segments: list[str] = []
     start = 0
-    in_quotes = False
-    i = 0
-    n = len(s)
-    while i <= n:
-        if i == n or (s[i] == ";" and not in_quotes):
-            eq = s.find("=", start, i)
-            if eq == -1:
-                segment = s[start:i]
-            else:
-                segment = s[start:eq].rstrip(" \t").lower() + "=" + s[eq + 1 : i].lstrip(" \t")
-            plist.append(segment.strip(" \t"))
-            start = i + 1
-        elif s[i] == '"':
-            in_quotes = not in_quotes
-        elif s[i] == "\\" and in_quotes and i + 1 < n:
-            i += 1
-        i += 1
+    quoted = escaped = False
+    for end, char in enumerate(s):
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == ";" and not quoted:
+            segments.append(s[start:end])
+            start = end + 1
+    segments.append(s[start:])
+
+    plist: list[str] = []
+    for segment in segments:
+        key, eq, val = segment.partition("=")
+        f = key.rstrip(" \t").lower() + "=" + val.lstrip(" \t") if eq else segment
+        plist.append(f.strip(" \t"))
     return plist
 
 
