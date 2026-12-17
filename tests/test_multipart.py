@@ -1680,12 +1680,46 @@ class TestFormParser(unittest.TestCase):
                 self.assert_field(b"field", b"value")
 
     def test_preamble_followed_by_close_boundary(self) -> None:
-        self.make("boundary")
-        data = b"preamble text\r\n--boundary--\r\n"
-        self.f.write(data)
-        self.f.finalize()
-        self.assertEqual(self.fields, [])
-        self.assertEqual(self.files, [])
+        events: list[str] = []
+        parser = MultipartParser(
+            b"boundary",
+            {
+                "on_part_begin": lambda: events.append("part_begin"),
+                "on_part_end": lambda: events.append("part_end"),
+                "on_end": lambda: events.append("end"),
+            },
+        )
+        parser.write(b"preamble text\r\n--boundary--\r\n")
+        parser.finalize()
+        self.assertEqual(events, ["end"])
+
+    def test_opening_boundary_transport_padding(self) -> None:
+        for data in (
+            b'--b \t \r\nContent-Disposition: form-data; name="field"\r\n\r\nvalue\r\n--b--\r\n',
+            b'info\r\n--b \tX\r\n--b \t \r\nContent-Disposition: form-data; name="field"\r\n\r\nvalue\r\n--b--\r\n',
+        ):
+            with self.subTest(data=data):
+                self.make("b")
+                self.f.write(data)
+                self.f.finalize()
+                self.assert_field(b"field", b"value")
+
+                for first, last in split_all(data):
+                    self.make("b")
+                    self.f.write(first)
+                    self.f.write(last)
+                    self.f.finalize()
+                    self.assert_field(b"field", b"value")
+
+                self.make("b")
+                for idx in range(len(data)):
+                    self.f.write(data[idx : idx + 1])
+                self.f.finalize()
+                self.assert_field(b"field", b"value")
+
+        self.make("b")
+        with self.assertRaisesRegex(MultipartParseError, "after boundary padding"):
+            self.f.write(b"--b x\r\n")
 
     def test_preamble_after_leading_crlf_ignores_midline_hyphens_and_delimiters(self) -> None:
         data = (

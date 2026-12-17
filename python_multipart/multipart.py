@@ -1222,11 +1222,11 @@ class MultipartParser(BaseParser):
                 # Skip leading newlines without jumping past preamble text to a mid-line hyphen.
                 if c == CR or c == LF:
                     match = _LEADING_CRLF_RE.match(data, i, length)
-                    assert match is not None
-                    i = match.end()
-                    if i == length:
-                        break
-                    c = data[i]
+                    if match is not None:
+                        i = match.end()
+                        if i == length:
+                            break
+                        c = data[i]
 
                 # index is used as in index into our boundary.  Set to 0.
                 index = 0
@@ -1250,6 +1250,11 @@ class MultipartParser(BaseParser):
                     if c == HYPHEN:
                         # Potential empty message.
                         state = END_BOUNDARY
+                    elif c in b" \t":
+                        index = 0
+                        state = BOUNDARY_PADDING
+                        i += 1
+                        continue
                     elif c != CR:
                         # Error!
                         msg = "Did not find CR at end of boundary (%d)" % (i,)
@@ -1286,7 +1291,7 @@ class MultipartParser(BaseParser):
                     index += 1
 
             elif state == PREAMBLE:
-                # RFC 2046 5.1.1. `index` past `boundary_length`: +0 trailer byte, +1 after CR, +2 after HYPHEN.
+                # RFC 2046 5.1.1. `index` past `boundary_length`: +0 trailer, +1 after CR, +2 after HYPHEN, +3 padding.
                 if index == 0:
                     i0 = data.find(boundary, i, length)
                     if i0 >= 0:
@@ -1297,8 +1302,10 @@ class MultipartParser(BaseParser):
                             or (after + 1 == length and data[after] in (CR, HYPHEN))
                         ):
                             if self._preamble_re is None:
-                                self._preamble_re = re.compile(re.escape(boundary) + rb"(?=\r\n|--|\r\Z|-\Z|\Z)")
-                            match = self._preamble_re.search(data, after, length)
+                                self._preamble_re = re.compile(
+                                    re.escape(boundary) + rb"(?=\r\n|--|(?>[ \t]+)(?:\r\n|\r\Z|\Z)|\r\Z|-\Z|\Z)"
+                                )
+                            match = self._preamble_re.search(data, i0, length)
                             i0 = match.start() if match is not None else -1
 
                     if i0 >= 0:
@@ -1324,21 +1331,37 @@ class MultipartParser(BaseParser):
                         index = boundary_length + 1
                     elif c == HYPHEN:
                         index = boundary_length + 2
+                    elif c in b" \t":
+                        index = boundary_length + 3
                     else:
                         index = 0
                         i -= 1
                 elif index == boundary_length + 1:
                     if c == LF:
                         self.callback("part_begin")
+                        current_header_count = 0
+                        current_header_size = 0
                         index = 0
                         state = HEADER_FIELD_START
                     else:
                         index = 0
                         i -= 1
-                else:
+                elif index == boundary_length + 2:
                     if c == HYPHEN:
                         self.callback("end")
                         state = END
+                    else:
+                        index = 0
+                        i -= 1
+                else:
+                    match = _BOUNDARY_PADDING_RE.match(data, i, length)
+                    if match is not None:
+                        i = match.end()
+                        if i == length:
+                            break
+                        c = data[i]
+                    if c == CR:
+                        index = boundary_length + 1
                     else:
                         index = 0
                         i -= 1
@@ -1563,6 +1586,7 @@ class MultipartParser(BaseParser):
                     elif c in b" \t":
                         data_callback("part_data", i - boundary_length)
                         self.marks.pop("part_data", None)
+                        flags |= FLAG_PART_BOUNDARY
                         index = 0
                         state = BOUNDARY_PADDING
 
@@ -1644,7 +1668,9 @@ class MultipartParser(BaseParser):
                         i += 1
                         continue
                 elif c == LF:
-                    self.callback("part_end")
+                    if flags & FLAG_PART_BOUNDARY:
+                        flags &= ~FLAG_PART_BOUNDARY
+                        self.callback("part_end")
                     self.callback("part_begin")
                     current_header_count = 0
                     current_header_size = 0
