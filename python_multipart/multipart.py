@@ -1370,9 +1370,9 @@ class MultipartParser(BaseParser):
                 if data.startswith(b"\r\n", i, length):
                     # Consume the blank line without visiting the intermediate states.
                     self.callback("headers_finished")
-                    self.marks["part_data"] = i + 2
-                    index = 0
-                    state = PART_DATA
+                    index = 2
+                    flags = 0
+                    state = PART_DATA_START
                     i += 2
                     continue
 
@@ -1507,8 +1507,66 @@ class MultipartParser(BaseParser):
 
                 self.callback("headers_finished")
 
-                self.marks["part_data"] = i + 1
-                state = PART_DATA
+                index = 2
+                flags = 0
+                state = PART_DATA_START
+
+            elif state == PART_DATA_START:
+                # RFC 2046 §5.1.1: a body-part may have headers and no body, so
+                # the CRLF ending the headers can also begin the next delimiter.
+                if index == 2 and c != HYPHEN:
+                    self.marks["part_data"] = i
+                    index = 0
+                    state = PART_DATA
+                    i -= 1
+                elif index < boundary_length:
+                    if boundary[index] == c:
+                        index += 1
+                    else:
+                        self.callback("part_data", boundary, 2, index)
+                        self.marks["part_data"] = i
+                        index = 0
+                        state = PART_DATA
+                        i -= 1
+                elif index == boundary_length:
+                    if c == CR:
+                        flags = FLAG_PART_BOUNDARY
+                        index += 1
+                    elif c == HYPHEN:
+                        flags = FLAG_LAST_BOUNDARY
+                        index += 1
+                    elif c in b" \t":
+                        flags = FLAG_PART_BOUNDARY
+                        index = 0
+                        state = BOUNDARY_PADDING
+                    else:
+                        self.callback("part_data", boundary, 2, index)
+                        self.marks["part_data"] = i
+                        index = 0
+                        state = PART_DATA
+                        i -= 1
+                else:
+                    if flags & FLAG_PART_BOUNDARY and c == LF:
+                        flags = 0
+                        self.callback("part_end")
+                        self.callback("part_begin")
+                        current_header_count = 0
+                        current_header_size = 0
+                        index = 0
+                        state = HEADER_FIELD_START
+                    elif flags & FLAG_LAST_BOUNDARY and c == HYPHEN:
+                        flags = 0
+                        self.callback("part_end")
+                        self.callback("end")
+                        state = END
+                    else:
+                        trailer = b"\r" if flags & FLAG_PART_BOUNDARY else b"-"
+                        self.callback("part_data", boundary + trailer, 2, index)
+                        flags = 0
+                        self.marks["part_data"] = i
+                        index = 0
+                        state = PART_DATA
+                        i -= 1
 
             elif state == PART_DATA:
                 # We're processing our part data right now.  During this, we
