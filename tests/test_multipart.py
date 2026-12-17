@@ -1586,6 +1586,37 @@ class TestFormParser(unittest.TestCase):
         with self.assertRaisesRegex(MultipartParseError, "Maximum header size exceeded"):
             self.f.write(payload)
 
+    def test_multipart_bare_lf_in_header_value(self) -> None:
+        body = (
+            b"--b\r\n"
+            b'Content-Disposition: form-data; name="safe"\n'
+            b'Content-Disposition: form-data; name="role"\r\n'
+            b"\r\n"
+            b"admin\r\n"
+            b"--b--\r\n"
+        )
+        lf_offset = body.index(b"\n", body.index(b"Content-Disposition"))
+
+        self.make("b")
+        with self.assertRaisesRegex(MultipartParseError, "Found bare LF in header value") as cm:
+            self.f.write(body)
+        self.assertEqual(cm.exception.offset, lf_offset)
+
+        for first, last in split_all(body):
+            self.make("b")
+            with self.assertRaisesRegex(MultipartParseError, "Found bare LF in header value"):
+                self.f.write(first)
+                self.f.write(last)
+
+        self.make("b")
+        with self.assertRaisesRegex(MultipartParseError, "Found bare LF in header value"):
+            for idx in range(len(body)):
+                self.f.write(body[idx : idx + 1])
+
+        self.make("b")
+        with self.assertRaisesRegex(MultipartParseError, "Found bare LF in header value"):
+            self.f.write(b"--b\r\nContent-Disposition:\nform-data\r\n\r\nx\r\n--b--\r\n")
+
     @parametrize("rest", [b"x", b"\rx", b"   \tx"])
     def test_multipart_boundary_padding_without_crlf(self, rest: bytes) -> None:
         self.make("poc")
