@@ -869,6 +869,8 @@ single_byte_tests = [
     "almost_match_boundary_without_LF",
     "almost_match_boundary_without_final_hyphen",
     "single_field_single_file",
+    "preamble",
+    "preamble_mime_headers",
     "crlf_dense_part_data",
     "boundary_padding",
 ]
@@ -1573,6 +1575,183 @@ class TestFormParser(unittest.TestCase):
             MultipartParseError, "Expected boundary character {!r}, got {!r}".format(b"b"[0], b"B"[0])
         ):
             self.f.write(data)
+
+    def test_preamble_is_ignored(self) -> None:
+        self.make("boundary")
+        data = (
+            b"MIME-Version: 1.0\r\n"
+            b'Content-Type: multipart/form-data; boundary="boundary"\r\n'
+            b"\r\n"
+            b"--boundary\r\n"
+            b'Content-Disposition: form-data; name="field"\r\n'
+            b"\r\n"
+            b"value\r\n"
+            b"--boundary--\r\n"
+        )
+        self.f.write(data)
+        self.f.finalize()
+        self.assert_field(b"field", b"value")
+
+    def test_preamble_split_across_writes(self) -> None:
+        self.make("boundary")
+        data = (
+            b"preamble text\r\n"
+            b"--boundary\r\n"
+            b'Content-Disposition: form-data; name="field"\r\n'
+            b"\r\n"
+            b"value\r\n"
+            b"--boundary--\r\n"
+        )
+        for b in data:
+            self.f.write(bytes([b]))
+        self.f.finalize()
+        self.assert_field(b"field", b"value")
+
+    def test_finalize_raises_when_no_boundary_found(self) -> None:
+        self.make("boundary")
+        self.f.write(b"this is not a multipart body at all")
+        with self.assertRaises(MultipartParseError):
+            self.f.finalize()
+
+    def test_preamble_skips_boundary_false_positive(self) -> None:
+        self.make("boundary")
+        data = (
+            b"preamble line one\r\n"
+            b"--boundaryX is not a real delimiter\r\n"
+            b"--boundary\r\n"
+            b'Content-Disposition: form-data; name="field"\r\n'
+            b"\r\n"
+            b"value\r\n"
+            b"--boundary--\r\n"
+        )
+        self.f.write(data)
+        self.f.finalize()
+        self.assert_field(b"field", b"value")
+
+    def test_preamble_skips_cr_without_lf_false_positive(self) -> None:
+        self.make("boundary")
+        data = (
+            b"preamble\r\n"
+            b"--boundary\rfoo\r\n"
+            b"--boundary\r\n"
+            b'Content-Disposition: form-data; name="field"\r\n'
+            b"\r\n"
+            b"value\r\n"
+            b"--boundary--\r\n"
+        )
+        self.f.write(data)
+        self.f.finalize()
+        self.assert_field(b"field", b"value")
+
+    def test_preamble_skips_hyphen_without_hyphen_false_positive(self) -> None:
+        self.make("boundary")
+        data = (
+            b"preamble\r\n"
+            b"--boundary-X\r\n"
+            b"--boundary\r\n"
+            b'Content-Disposition: form-data; name="field"\r\n'
+            b"\r\n"
+            b"value\r\n"
+            b"--boundary--\r\n"
+        )
+        self.f.write(data)
+        self.f.finalize()
+        self.assert_field(b"field", b"value")
+
+    def test_preamble_false_positive_before_real_delimiter(self) -> None:
+        for trailer in (b"X", b"\rX", b"-X", b"\r", b"-"):
+            with self.subTest(trailer=trailer):
+                data = (
+                    b"preamble\r\n--boundary" + trailer + b"\r\n--boundary\r\n"
+                    b'Content-Disposition: form-data; name="field"\r\n'
+                    b"\r\n"
+                    b"value\r\n"
+                    b"--boundary--\r\n"
+                )
+                self.make("boundary")
+                self.f.write(data)
+                self.f.finalize()
+                self.assert_field(b"field", b"value")
+
+                self.make("boundary")
+                for idx in range(len(data)):
+                    self.f.write(data[idx : idx + 1])
+                self.f.finalize()
+                self.assert_field(b"field", b"value")
+
+    def test_preamble_followed_by_close_boundary(self) -> None:
+        events: list[str] = []
+        parser = MultipartParser(
+            b"boundary",
+            {
+                "on_part_begin": lambda: events.append("part_begin"),
+                "on_part_end": lambda: events.append("part_end"),
+                "on_end": lambda: events.append("end"),
+            },
+        )
+        parser.write(b"preamble text\r\n--boundary--\r\n")
+        parser.finalize()
+        self.assertEqual(events, ["end"])
+
+    def test_opening_boundary_transport_padding(self) -> None:
+        for data in (
+            b'--b \t \r\nContent-Disposition: form-data; name="field"\r\n\r\nvalue\r\n--b--\r\n',
+            b'info\r\n--b \tX\r\n--b \t \r\nContent-Disposition: form-data; name="field"\r\n\r\nvalue\r\n--b--\r\n',
+        ):
+            with self.subTest(data=data):
+                self.make("b")
+                self.f.write(data)
+                self.f.finalize()
+                self.assert_field(b"field", b"value")
+
+                for first, last in split_all(data):
+                    self.make("b")
+                    self.f.write(first)
+                    self.f.write(last)
+                    self.f.finalize()
+                    self.assert_field(b"field", b"value")
+
+                self.make("b")
+                for idx in range(len(data)):
+                    self.f.write(data[idx : idx + 1])
+                self.f.finalize()
+                self.assert_field(b"field", b"value")
+
+        self.make("b")
+        with self.assertRaisesRegex(MultipartParseError, "after boundary padding"):
+            self.f.write(b"--b x\r\n")
+
+    def test_preamble_after_leading_crlf_ignores_midline_hyphens_and_delimiters(self) -> None:
+        data = (
+            b"\r\n"
+            b"MIME-Version: 1.0\r\n"
+            b"x--b\r\n"
+            b'Content-Disposition: form-data; name="evil"\r\n\r\nEVIL\r\n'
+            b"x--b--\r\n"
+            b"--b\r\n"
+            b'Content-Disposition: form-data; name="safe"\r\n\r\nSAFE\r\n'
+            b"--b--\r\n"
+        )
+        self.make("b")
+        self.f.write(data)
+        self.f.finalize()
+        self.assert_field(b"safe", b"SAFE")
+        self.assertEqual(self.fields, [])
+
+        for first, last in split_all(data):
+            self.make("b")
+            self.f.write(first)
+            self.f.write(last)
+            self.f.finalize()
+            self.assert_field(b"safe", b"SAFE")
+            self.assertEqual(self.fields, [])
+
+        self.make("b")
+        for idx in range(len(data)):
+            self.f.write(data[idx : idx + 1])
+        self.f.finalize()
+        self.assert_field(b"safe", b"SAFE")
+        self.assertEqual(self.fields, [])
 
     def test_multipart_header_count_limit(self) -> None:
         self.make("poc")
