@@ -1110,6 +1110,7 @@ class MultipartParser(BaseParser):
             raise FormParserError("Boundary must not contain CR or LF")
         self.boundary = b"\r\n--" + boundary
         self._boundary_re: re.Pattern[bytes] | None = None
+        self._preamble_re: re.Pattern[bytes] | None = None
 
     def write(self, data: bytes) -> int:
         """Write some data to the parser, which will perform size verification,
@@ -1288,6 +1289,18 @@ class MultipartParser(BaseParser):
                 # RFC 2046 5.1.1. `index` past `boundary_length`: +0 trailer byte, +1 after CR, +2 after HYPHEN.
                 if index == 0:
                     i0 = data.find(boundary, i, length)
+                    if i0 >= 0:
+                        after = i0 + boundary_length
+                        if not (
+                            after == length
+                            or data.startswith((b"\r\n", b"--"), after, length)
+                            or (after + 1 == length and data[after] in (CR, HYPHEN))
+                        ):
+                            if self._preamble_re is None:
+                                self._preamble_re = re.compile(re.escape(boundary) + rb"(?=\r\n|--|\r\Z|-\Z|\Z)")
+                            match = self._preamble_re.search(data, after, length)
+                            i0 = match.start() if match is not None else -1
+
                     if i0 >= 0:
                         i = i0 + boundary_length
                         index = boundary_length

@@ -1659,9 +1659,8 @@ class TestFormParser(unittest.TestCase):
         self.assert_field(b"field", b"value")
 
     def test_preamble_false_positive_before_real_delimiter(self) -> None:
-        for trailer in (b"X", b"\r", b"-"):
+        for trailer in (b"X", b"\rX", b"-X", b"\r", b"-"):
             with self.subTest(trailer=trailer):
-                self.make("boundary")
                 data = (
                     b"preamble\r\n--boundary" + trailer + b"\r\n--boundary\r\n"
                     b'Content-Disposition: form-data; name="field"\r\n'
@@ -1669,7 +1668,14 @@ class TestFormParser(unittest.TestCase):
                     b"value\r\n"
                     b"--boundary--\r\n"
                 )
+                self.make("boundary")
                 self.f.write(data)
+                self.f.finalize()
+                self.assert_field(b"field", b"value")
+
+                self.make("boundary")
+                for idx in range(len(data)):
+                    self.f.write(data[idx : idx + 1])
                 self.f.finalize()
                 self.assert_field(b"field", b"value")
 
