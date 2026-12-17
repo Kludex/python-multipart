@@ -18,6 +18,7 @@
 
 - Malformed input raises `FormParserError` or one of its subclasses.
 - `MAX_HEADER_COUNT`, `MAX_HEADER_SIZE`, and `MAX_BODY_SIZE` are enforced.
+- `FormParser` enforces `MAX_FIELDS` and `MAX_FIELD_SIZE` on non-file fields for URL-encoded and multipart forms.
 - CPU use stays proportional to the size of the input.
 - Uploaded files stay inside `UPLOAD_DIR`.
 - Temporary files are deleted when `UPLOAD_DELETE_TMP` is `True`.
@@ -27,8 +28,6 @@
 - Memory or CPU use out of proportion to the input, or a bypass of a configured limit.
 - A file written outside `UPLOAD_DIR`.
 - A file or field value exposed to a different request.
-- A departure from the specification that changes field names, filenames, or values. These are usually low severity,
-  because the impact depends on another parser in front of your application.
 
 ## What does not count
 
@@ -36,9 +35,9 @@ Report these as public issues if you think they are bugs.
 
 | Report | Why it is not a vulnerability |
 |---|---|
-| Another parser reads ambiguous input differently | The specification gives no single correct reading, so neither parser is wrong |
+| Another parser reads the same request differently (parser differentials) | A difference in parsed output alone does not establish security impact: the attacker controls the whole body and affects only their own request. Specification departures are fixed as normal bugs unless they cause one of the impacts listed above |
 | An exception other than `FormParserError` on malformed input | It fails that one request, and it is fixed as a normal bug |
-| Memory use from a large body when `MAX_BODY_SIZE` is not set | The default is unlimited, so you set the limit here or in your server |
+| Memory use from a large body or many fields when limits are not set | `MAX_BODY_SIZE`, `MAX_FIELDS`, and `MAX_FIELD_SIZE` default to unlimited, so you set the limits here or in your server |
 | Malicious content in fields, filenames, or file bodies | The library returns what the client sent, and validating it is your job |
 | A part's `Content-Transfer-Encoding` decoded wrongly or not at all | [RFC 7578 §4.7](https://www.rfc-editor.org/rfc/rfc7578#section-4.7) deprecates it for `multipart/form-data`, and browsers do not send it. A value that is not decoded holds the bytes the client sent |
 
@@ -46,8 +45,8 @@ Report these as public issues if you think they are bugs.
 
 - Set body size limits in `MAX_BODY_SIZE` or in your server.
 - Treat `name` and `filename` as untrusted, including when you use them in paths or response headers.
-- If a WAF or proxy inspects multipart bodies, make it reject ambiguous requests. Do not rely on it as your only
-  validation.
+- If a WAF or proxy inspects multipart bodies, make it reject requests that do not follow the specification, or forward
+  only what it re-serializes. Do not rely on it as your only validation.
 - With `UPLOAD_KEEP_FILENAME=True`, an upload replaces any existing file with the same name. Give each user or
   request its own `UPLOAD_DIR`, or leave this option off.
 
@@ -55,5 +54,5 @@ Report these as public issues if you think they are bugs.
 
 Report vulnerabilities privately through a
 [GitHub security advisory](https://github.com/Kludex/python-multipart/security/advisories/new). Include a proof of
-concept and the impact. If the impact depends on another parser, also show how `python-multipart` departs from the
-specification.
+concept and the impact. If your report involves another parser, explain which security guarantee above is violated; a
+difference in parsed output alone is not sufficient.
