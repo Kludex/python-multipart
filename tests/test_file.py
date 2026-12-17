@@ -84,6 +84,7 @@ def test_keep_filename_without_filename(tmp_path: Path) -> None:
         (b"x/C:poc_marker.txt", b"poc_marker.txt"),
         (b"C:D:E:nested.txt", b"nested.txt"),
         (b"\\\\server\\share\\D:unc.txt", b"unc.txt"),
+        (b"C:" * 2000 + b"many.txt", b"many.txt"),
     ],
 )
 def test_windows_drive_prefixes_stripped_from_filename(
