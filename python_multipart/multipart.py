@@ -441,8 +441,14 @@ class File:
         self._file_base: bytes | None = None
         self._ext = b""
         if file_name is not None:
-            # Extract just the basename to avoid directory traversal
+            # On Windows `basename()` can leave drive prefixes (e.g. `x:D:foo`, `x/C:foo`).
             basename = os.path.basename(file_name)
+            if os.path.splitdrive(basename)[0]:
+                i = 0
+                n = len(basename)
+                while i + 1 < n and basename[i + 1] == ord(":"):
+                    i += 2
+                basename = basename[i:]
             base, ext = os.path.splitext(basename)
             self._file_base = base
             self._ext = ext
