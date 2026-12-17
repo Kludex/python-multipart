@@ -92,7 +92,7 @@ class Base64Decoder:
         method, this function will call it.
         """
         if hasattr(self.underlying, "close"):
-            self.underlying.close()
+            self.underlying.close()  # ty: ignore[not-callable]
 
     def finalize(self) -> None:
         """Finalize this object.  This should be called when no more data
@@ -109,7 +109,7 @@ class Base64Decoder:
             )
 
         if hasattr(self.underlying, "finalize"):
-            self.underlying.finalize()
+            self.underlying.finalize()  # ty: ignore[not-callable]
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(underlying={self.underlying!r})"
@@ -161,7 +161,7 @@ class QuotedPrintableDecoder:
         method, this function will call it.
         """
         if hasattr(self.underlying, "close"):
-            self.underlying.close()
+            self.underlying.close()  # ty: ignore[not-callable]
 
     def finalize(self) -> None:
         """Finalize this object.  This should be called when no more data
@@ -179,7 +179,7 @@ class QuotedPrintableDecoder:
 
         # Finalize our underlying stream.
         if hasattr(self.underlying, "finalize"):
-            self.underlying.finalize()
+            self.underlying.finalize()  # ty: ignore[not-callable]
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(underlying={self.underlying!r})"

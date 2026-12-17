@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -122,7 +123,8 @@ class MultipartState(IntEnum):
     PART_DATA_END = 10
     END_BOUNDARY = 11
     END = 12
-    PREAMBLE = 13
+    BOUNDARY_PADDING = 13
+    PREAMBLE = 14
 
 
 if TYPE_CHECKING:
@@ -143,6 +145,7 @@ if TYPE_CHECKING:
     PART_DATA_END = MultipartState.PART_DATA_END
     END_BOUNDARY = MultipartState.END_BOUNDARY
     END = MultipartState.END
+    BOUNDARY_PADDING = MultipartState.BOUNDARY_PADDING
     PREAMBLE = MultipartState.PREAMBLE
 
 # Flags for the multipart parser.
@@ -188,33 +191,33 @@ recommends boundaries be at most 70 bytes. 256 bytes is generous headroom over
 every HTTP client.
 """
 
+_AMPERSAND_RUN_RE = re.compile(rb"&+")
+_BOUNDARY_PADDING_RE = re.compile(rb"[ \t]+")
+_LEADING_CRLF_RE = re.compile(rb"[\r\n]+")
+
 
 def _parseparam(s: str) -> list[str]:
-    # Vendored from the standard library's
-    # [`email.message._parseparam`](https://github.com/python/cpython/blob/v3.14.2/Lib/email/message.py#L73-L96)
-    # to split a header into its `;`-separated parts without treating a `;` inside a double-quoted string as a
-    # separator - and without the RFC 2231 decoding that `email.message.Message.get_params` would apply on top.
-    s = ";" + s
-    plist: list[str] = []
+    # Split on `;` outside quoted-strings, where a backslash escapes the next character (RFC 9110 §5.6.4).
+    segments: list[str] = []
     start = 0
-    while s.find(";", start) == start:
-        start += 1
-        end = s.find(";", start)
-        ind, diff = start, 0
-        while end > 0:
-            diff += s.count('"', ind, end) - s.count('\\"', ind, end)
-            if diff % 2 == 0:
-                break
-            end, ind = ind, s.find(";", end + 1)
-        if end < 0:
-            end = len(s)
-        i = s.find("=", start, end)
-        if i == -1:
-            f = s[start:end]
-        else:
-            f = s[start:i].rstrip().lower() + "=" + s[i + 1 : end].lstrip()
-        plist.append(f.strip())
-        start = end
+    quoted = escaped = False
+    for end, char in enumerate(s):
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == ";" and not quoted:
+            segments.append(s[start:end])
+            start = end + 1
+    segments.append(s[start:])
+
+    plist: list[str] = []
+    for segment in segments:
+        key, eq, val = segment.partition("=")
+        f = key.rstrip(" \t").lower() + "=" + val.lstrip(" \t") if eq else segment
+        plist.append(f.strip(" \t"))
     return plist
 
 
@@ -232,7 +235,7 @@ def parse_options_header(value: str | bytes | None) -> tuple[bytes, dict[bytes, 
 
     # If we have no options, return the string as-is.
     if ";" not in value:
-        return (value.lower().strip().encode("latin-1"), {})
+        return (value.lower().strip(" \t").encode("latin-1"), {})
 
     ctype, *segments = _parseparam(value)
     options: dict[bytes, bytes] = {}
@@ -441,8 +444,14 @@ class File:
         self._file_base: bytes | None = None
         self._ext = b""
         if file_name is not None:
-            # Extract just the basename to avoid directory traversal
+            # On Windows `basename()` can leave drive prefixes (e.g. `x:D:foo`, `x/C:foo`).
             basename = os.path.basename(file_name)
+            if os.path.splitdrive(basename)[0]:
+                i = 0
+                n = len(basename)
+                while i + 1 < n and basename[i + 1] == ord(":"):
+                    i += 2
+                basename = basename[i:]
             base, ext = os.path.splitext(basename)
             self._file_base = base
             self._ext = ext
@@ -706,9 +715,9 @@ class BaseParser:
                          exist).
         """
         if new_func is None:
-            self.callbacks.pop("on_" + name, None)  # type: ignore[misc]
+            self.callbacks.pop("on_" + name, None)  # ty: ignore[no-matching-overload]
         else:
-            self.callbacks["on_" + name] = new_func  # type: ignore[literal-required]
+            self.callbacks["on_" + name] = new_func  # ty: ignore[invalid-typed-dict-key]
 
     def close(self) -> None:
         pass  # pragma: no cover
@@ -735,9 +744,9 @@ class OctetStreamParser(BaseParser):
         max_size: The maximum size of body to parse.  Defaults to infinity - i.e. unbounded.
     """
 
-    def __init__(self, callbacks: OctetStreamCallbacks = {}, max_size: float = float("inf")):
+    def __init__(self, callbacks: OctetStreamCallbacks | None = None, max_size: float = float("inf")):
         super().__init__()
-        self.callbacks = callbacks
+        self.callbacks = {} if callbacks is None else callbacks
         self._started = False
 
         if not isinstance(max_size, Number) or max_size < 1:
@@ -813,13 +822,16 @@ class QuerystringParser(BaseParser):
     state: QuerystringState
 
     def __init__(
-        self, callbacks: QuerystringCallbacks = {}, strict_parsing: bool = False, max_size: float = float("inf")
+        self,
+        callbacks: QuerystringCallbacks | None = None,
+        strict_parsing: bool = False,
+        max_size: float = float("inf"),
     ) -> None:
         super().__init__()
         self.state = BEFORE_FIELD
         self._found_sep = False
 
-        self.callbacks = callbacks
+        self.callbacks = {} if callbacks is None else callbacks
 
         # Max-size stuff
         if not isinstance(max_size, Number) or max_size < 1:
@@ -885,6 +897,7 @@ class QuerystringParser(BaseParser):
             on_field_end = _noop_event
 
         i = 0
+        sep_pos = -1
         while i < length:
             ch = data[i]
 
@@ -897,17 +910,13 @@ class QuerystringParser(BaseParser):
                 # it as it will be the boundary between fields that's supposed
                 # to be there.
                 if ch == AMPERSAND:
-                    if found_sep:
-                        # If we're parsing strictly, we disallow blank chunks.
-                        if strict_parsing:
-                            raise QuerystringParseError("Skipping duplicate ampersand at %d" % i, offset=i)
-                        else:
-                            self.logger.debug("Skipping duplicate ampersand at %d", i)
-                    else:
-                        # This case is when we're skipping the (first)
-                        # separator between fields, so we just set our flag
-                        # and continue on.
-                        found_sep = True
+                    if found_sep and strict_parsing:
+                        raise QuerystringParseError("Skipping duplicate ampersand at %d" % i, offset=i)
+                    found_sep = True
+                    if not strict_parsing:
+                        match = _AMPERSAND_RUN_RE.match(data, i + 1, length)
+                        if match is not None:
+                            i = match.end() - 1
                 else:
                     # Emit a field-start event, and go to that state.  Also,
                     # reset the "found_sep" flag, for the next time we get to
@@ -979,8 +988,9 @@ class QuerystringParser(BaseParser):
                         i = length
 
             elif state == FIELD_DATA:
-                # Try finding an ampersand after this position.
-                sep_pos = data.find(b"&", i, length)
+                # Reuse the separator already found while scanning the field name.
+                if sep_pos < i:
+                    sep_pos = data.find(b"&", i, length)
 
                 # If we found it, callback this bit as data and then go back
                 # to expecting to find a field.
@@ -989,12 +999,14 @@ class QuerystringParser(BaseParser):
                         on_field_data(data, i, sep_pos)
                     on_field_end()
 
-                    # Note that we go to the separator, which brings us to the
-                    # "before field" state.  This allows us to properly emit
-                    # "field_start" events only when we actually have data for
-                    # a field of some sort.
-                    i = sep_pos - 1
-                    state = BEFORE_FIELD
+                    # Trailing or duplicate separators must not start a field.
+                    if sep_pos + 1 < length and data[sep_pos + 1] != AMPERSAND:
+                        on_field_start()
+                        i = sep_pos
+                        state = FIELD_NAME
+                    else:
+                        i = sep_pos - 1
+                        state = BEFORE_FIELD
 
                 # Otherwise, emit the rest as data and finish.
                 else:
@@ -1062,7 +1074,7 @@ class MultipartParser(BaseParser):
     def __init__(
         self,
         boundary: bytes | str,
-        callbacks: MultipartCallbacks = {},
+        callbacks: MultipartCallbacks | None = None,
         max_size: float = float("inf"),
         *,
         max_header_count: int = DEFAULT_MAX_HEADER_COUNT,
@@ -1073,11 +1085,11 @@ class MultipartParser(BaseParser):
         self.state = START
         self.index = self.flags = 0
 
-        self.callbacks = callbacks
+        self.callbacks = {} if callbacks is None else callbacks
 
         if not isinstance(max_size, Number) or max_size < 1:
             raise ValueError("max_size must be a positive number, not %r" % max_size)
-        self.max_size = max_size
+        self.max_size: int | float = max_size
         self._current_size = 0
 
         self.max_header_count = max_header_count
@@ -1094,7 +1106,10 @@ class MultipartParser(BaseParser):
             boundary = boundary.encode("latin-1")
         if len(boundary) > MAX_BOUNDARY_LENGTH:
             raise FormParserError(f"Boundary length {len(boundary)} exceeds maximum of {MAX_BOUNDARY_LENGTH}")
+        if b"\r" in boundary or b"\n" in boundary:
+            raise FormParserError("Boundary must not contain CR or LF")
         self.boundary = b"\r\n--" + boundary
+        self._boundary_re: re.Pattern[bytes] | None = None
 
     def write(self, data: bytes) -> int:
         """Write some data to the parser, which will perform size verification,
@@ -1154,14 +1169,6 @@ class MultipartParser(BaseParser):
             if current_header_size > self.max_header_size:
                 raise MultipartParseError("Maximum header size exceeded", offset=i)
 
-        # Set a mark.
-        def set_mark(name: str) -> None:
-            self.marks[name] = i
-
-        # Remove a mark.
-        def delete_mark(name: str, reset: bool = False) -> None:
-            self.marks.pop(name, None)
-
         # Helper function that makes calling a callback with data easier. The
         # 'remaining' parameter will callback from the marked value until the
         # end of the buffer, and reset the mark, instead of deleting it.  This
@@ -1211,14 +1218,14 @@ class MultipartParser(BaseParser):
             c = data[i]
 
             if state == START:
-                # Skip leading newlines
+                # Skip leading newlines without jumping past preamble text to a mid-line hyphen.
                 if c == CR or c == LF:
-                    i = data.find(b"-", i)
-                    if i == -1:
-                        # No boundary candidate in this chunk, so ignore the content after the leading CR/LF.
-                        i = length
+                    match = _LEADING_CRLF_RE.match(data, i, length)
+                    assert match is not None
+                    i = match.end()
+                    if i == length:
                         break
-                    continue
+                    c = data[i]
 
                 # index is used as in index into our boundary.  Set to 0.
                 index = 0
@@ -1286,12 +1293,12 @@ class MultipartParser(BaseParser):
                         index = boundary_length
                         continue
 
-                    i = max(i, length - boundary_length)
-                    while i < length and data[i] != boundary[0]:
-                        i += 1
-                    if i >= length:
-                        break
-                    c = data[i]
+                    # Tail may hold a partial boundary; CR only appears at index 0 of an RFC boundary.
+                    k = data.rfind(boundary[:1], max(i, length - boundary_length + 1), length)
+                    if k != -1 and boundary.startswith(data[k:length]):
+                        index = length - k
+                    i = length
+                    continue
 
                 if index < boundary_length:
                     if boundary[index] == c:
@@ -1324,6 +1331,15 @@ class MultipartParser(BaseParser):
                         i -= 1
 
             elif state == HEADER_FIELD_START:
+                if data.startswith(b"\r\n", i, length):
+                    # Consume the blank line without visiting the intermediate states.
+                    self.callback("headers_finished")
+                    self.marks["part_data"] = i + 2
+                    index = 0
+                    state = PART_DATA
+                    i += 2
+                    continue
+
                 # Mark the start of a header field here, reset the index, and
                 # continue parsing our header field.
                 index = 0
@@ -1335,7 +1351,7 @@ class MultipartParser(BaseParser):
                     current_header_size = 0
 
                 # Set a mark of our header field.
-                set_mark("header_field")
+                self.marks["header_field"] = i
 
                 # Notify that we're starting a header if the next character is
                 # not a CR; a CR at the beginning of the header will cause us
@@ -1353,7 +1369,7 @@ class MultipartParser(BaseParser):
                 # that we've reached the second of 2 newlines, and so there are
                 # no more headers to parse.
                 if c == CR and index == 0:
-                    delete_mark("header_field")
+                    self.marks.pop("header_field", None)
                     state = HEADERS_ALMOST_DONE
                     i += 1
                     continue
@@ -1401,7 +1417,7 @@ class MultipartParser(BaseParser):
                     continue
 
                 # Mark the start of the header value.
-                set_mark("header_value")
+                self.marks["header_value"] = i
 
                 # Move to the header-value state, reprocessing this character.
                 state = HEADER_VALUE
@@ -1413,12 +1429,22 @@ class MultipartParser(BaseParser):
                 cr = data.find(b"\r", i, length)
                 end = cr if cr != -1 else length
                 advance_header_size(end - i)
+                lf = data.find(b"\n", i, end)
+                if lf != -1:
+                    msg = f"Found bare LF in header value at {lf}"
+                    self.logger.warning(msg)
+                    raise MultipartParseError(msg, offset=lf)
                 if cr != -1:
                     i = cr
                     data_callback("header_value", i)
                     self.callback("header_end")
                     current_header_size = 0
-                    state = HEADER_VALUE_ALMOST_DONE
+                    if data.startswith(b"\r\n", cr, length):
+                        # Consume the buffered LF without another parser iteration.
+                        i += 1
+                        state = HEADER_FIELD_START
+                    else:
+                        state = HEADER_VALUE_ALMOST_DONE
                 else:
                     i = length
 
@@ -1444,15 +1470,9 @@ class MultipartParser(BaseParser):
                     raise MultipartParseError(msg, offset=i)
 
                 self.callback("headers_finished")
-                state = PART_DATA_START
 
-            elif state == PART_DATA_START:
-                # Mark the start of our part data.
-                set_mark("part_data")
-
-                # Start processing part data, including this character.
+                self.marks["part_data"] = i + 1
                 state = PART_DATA
-                i -= 1
 
             elif state == PART_DATA:
                 # We're processing our part data right now.  During this, we
@@ -1466,25 +1486,38 @@ class MultipartParser(BaseParser):
                 # If our index is 0, we're starting a new part, so start our
                 # search.
                 if index == 0:
-                    # The most common case is likely to be that the whole
-                    # boundary is present in the buffer.
-                    # Calling `find` is much faster than iterating here.
                     i0 = data.find(boundary, i, length)
                     if i0 >= 0:
-                        # We matched the whole boundary string.
+                        after = i0 + boundary_length
+                        if data.startswith(b"\r\n", after, length):
+                            data_callback("part_data", i0)
+                            self.callback("part_end")
+                            self.callback("part_begin")
+                            current_header_count = 0
+                            current_header_size = 0
+                            state = HEADER_FIELD_START
+                            i = after + 2
+                            continue
+
+                        if not (
+                            after == length
+                            or data.startswith((b"--", b" ", b"\t"), after, length)
+                            or (after + 1 == length and data[after] in (CR, HYPHEN))
+                        ):
+                            if self._boundary_re is None:
+                                self._boundary_re = re.compile(re.escape(boundary) + rb"(?=\r\n|--|[ \t]|\r\Z|-\Z|\Z)")
+                            match = self._boundary_re.search(data, after, length)
+                            i0 = match.start() if match is not None else -1
+
+                    if i0 >= 0:
                         index = boundary_length - 1
                         i = i0 + boundary_length - 1
                         c = data[i]
                     else:
-                        # No whole boundary, but the tail may hold a partial one
-                        # that completes in the next chunk. Boundary starts with
-                        # CR, which an RFC boundary contains nowhere else, so the
-                        # last CR in the tail is the only candidate prefix start.
+                        # Tail may hold a partial boundary; CR only appears at index 0 of an RFC boundary.
                         k = data.rfind(boundary[:1], max(i, length - boundary_length + 1), length)
                         if k != -1 and boundary.startswith(data[k:length]):
                             index = length - k
-                        # Carry the partial via index; the end-of-chunk flush
-                        # emits the data before it and re-marks the lookbehind.
                         i = length
                         continue
 
@@ -1512,6 +1545,13 @@ class MultipartParser(BaseParser):
                     # of all boundaries.
                     elif c == HYPHEN:
                         flags |= FLAG_LAST_BOUNDARY
+
+                    # RFC 2046 forbids lines starting with the boundary in a part, so this can't be data.
+                    elif c in b" \t":
+                        data_callback("part_data", i - boundary_length)
+                        self.marks.pop("part_data", None)
+                        index = 0
+                        state = BOUNDARY_PADDING
 
                     # Otherwise, we reset our index, since this isn't either a
                     # newline or a hyphen.
@@ -1562,8 +1602,9 @@ class MultipartParser(BaseParser):
                             self.callback("end")
                             state = END
                         else:
-                            # No match, so reset index.
+                            # No match, so reset index and clear our flag.
                             index = 0
+                            flags &= ~FLAG_LAST_BOUNDARY
 
                 # Otherwise, our index is 0.  If the previous index is not, it
                 # means we reset something, and we need to take the data we
@@ -1576,6 +1617,32 @@ class MultipartParser(BaseParser):
                     # Re-consider the current character, since this could be
                     # the start of the boundary itself.
                     i -= 1
+
+            elif state == BOUNDARY_PADDING:
+                if index == 0:
+                    match = _BOUNDARY_PADDING_RE.match(data, i, length)
+                    if match is not None:
+                        i = match.end()
+                        if i == length:
+                            break
+                        c = data[i]
+                    if c == CR:
+                        index = 1
+                        i += 1
+                        continue
+                elif c == LF:
+                    self.callback("part_end")
+                    self.callback("part_begin")
+                    current_header_count = 0
+                    current_header_size = 0
+                    index = 0
+                    state = HEADER_FIELD_START
+                    i += 1
+                    continue
+
+                msg = "Did not find CRLF after boundary padding at %d" % (i,)
+                self.logger.warning(msg)
+                raise MultipartParseError(msg, offset=i)
 
             elif state == END_BOUNDARY:
                 if index == boundary_length - 1:
@@ -1708,7 +1775,13 @@ class FormParser:
 
         # Set configuration options.
         self.config: FormParserConfig = self.DEFAULT_CONFIG.copy()
-        self.config.update(config)  # type: ignore[typeddict-item]
+        self.config.update(config)  # ty: ignore[invalid-argument-type]
+
+        max_fields = self.config["MAX_FIELDS"]
+        max_field_size = self.config["MAX_FIELD_SIZE"]
+        for key, limit in (("MAX_FIELDS", max_fields), ("MAX_FIELD_SIZE", max_field_size)):
+            if not isinstance(limit, (int, float)) or not limit >= 0:
+                raise ValueError(f"{key} must be a non-negative number, not {limit!r}")
 
         parser: OctetStreamParser | MultipartParser | QuerystringParser | None = None
 
@@ -1746,12 +1819,6 @@ class FormParser:
             )
 
         elif content_type == "application/x-www-form-urlencoded" or content_type == "application/x-url-encoded":
-            max_fields = self.config["MAX_FIELDS"]
-            max_field_size = self.config["MAX_FIELD_SIZE"]
-            for key, limit in (("MAX_FIELDS", max_fields), ("MAX_FIELD_SIZE", max_field_size)):
-                if not isinstance(limit, (int, float)) or not limit >= 0:
-                    raise ValueError(f"{key} must be a non-negative number, not {limit!r}")
-
             name_buffer: list[bytes] = []
             field_count = 0
             field_size = 0
@@ -1824,6 +1891,8 @@ class FormParser:
             f_multi: File | Field | None = None
             writer: File | Field | Base64Decoder | QuotedPrintableDecoder | None = None
             is_file = False
+            field_count = 0
+            field_size = 0
 
             def on_part_begin() -> None:
                 # Reset headers in case this isn't the first part.
@@ -1831,8 +1900,12 @@ class FormParser:
                 headers = {}
 
             def on_part_data(data: bytes, start: int, end: int) -> None:
-                nonlocal writer
+                nonlocal writer, field_size
                 assert writer is not None
+                if not is_file:
+                    field_size += end - start
+                    if field_size > max_field_size:
+                        raise FormParserError(f"Field exceeded maximum size of {max_field_size} bytes.")
                 writer.write(data[start:end])
                 # TODO: check for error here.
 
@@ -1856,12 +1929,12 @@ class FormParser:
                 header_value.append(data[start:end])
 
             def on_header_end() -> None:
-                headers[b"".join(header_name).lower()] = b"".join(header_value)
+                headers[b"".join(header_name).lower()] = b"".join(header_value).strip(b" \t")
                 del header_name[:]
                 del header_value[:]
 
             def on_headers_finished() -> None:
-                nonlocal is_file, f_multi, writer
+                nonlocal is_file, f_multi, writer, field_count, field_size
                 # Reset the 'is file' flag.
                 is_file = False
 
@@ -1880,6 +1953,12 @@ class FormParser:
                 content_type_b = headers.get(b"content-type")
                 content_type = content_type_b.decode("latin-1") if content_type_b is not None else None
                 if file_name is None:
+                    field_count += 1
+                    if field_count > max_fields:
+                        raise FormParserError(f"Too many fields. Maximum number of fields is {max_fields}.")
+                    field_size = len(field_name)
+                    if field_size > max_field_size:
+                        raise FormParserError(f"Field exceeded maximum size of {max_field_size} bytes.")
                     f_multi = Field(field_name, content_type=content_type)
                 else:
                     f_multi = File(file_name, field_name, config=self.config, content_type=content_type)
