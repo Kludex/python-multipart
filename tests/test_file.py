@@ -1,4 +1,8 @@
+import ntpath
+import os
 from pathlib import Path
+
+import pytest
 
 from python_multipart.multipart import File
 
@@ -71,3 +75,37 @@ def test_keep_filename_without_filename(tmp_path: Path) -> None:
     assert file.actual_file_name is not None
     assert Path(file.actual_file_name.decode()).parent == tmp_path
     assert Path(file.actual_file_name.decode()).read_bytes() == b"123456789012"
+
+
+@pytest.mark.parametrize(
+    "raw_name,expected_name",
+    [
+        (b"x:D:evil.txt", b"evil.txt"),
+        (b"x/C:poc_marker.txt", b"poc_marker.txt"),
+        (b"C:D:E:nested.txt", b"nested.txt"),
+        (b"\\\\server\\share\\D:unc.txt", b"unc.txt"),
+    ],
+)
+def test_windows_drive_prefixes_stripped_from_filename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_name: bytes, expected_name: bytes
+) -> None:
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    with monkeypatch.context() as ctx:
+        ctx.setattr(os, "path", ntpath)
+        file = File(
+            raw_name,
+            config={
+                "UPLOAD_DIR": bytes(upload_dir),
+                "UPLOAD_KEEP_FILENAME": True,
+                "UPLOAD_KEEP_EXTENSIONS": True,
+                "MAX_MEMORY_FILE_SIZE": 10,
+            },
+        )
+
+    file.write(b"123456789012")
+    file.close()
+
+    assert not file.in_memory
+    assert file.actual_file_name == expected_name
+    assert (upload_dir / expected_name.decode()).read_bytes() == b"123456789012"
