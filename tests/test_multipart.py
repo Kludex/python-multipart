@@ -1721,6 +1721,66 @@ class TestFormParser(unittest.TestCase):
         with self.assertRaisesRegex(MultipartParseError, "after boundary padding"):
             self.f.write(b"--b x\r\n")
 
+    def test_header_only_multipart_part_does_not_swallow_next_part(self) -> None:
+        bodies = [
+            (
+                b"--XX\r\n"
+                b'Content-Disposition: form-data; name="avatar"; filename="avatar.gif"\r\n'
+                b"\r\n"
+                b"--XX\r\n"
+                b'Content-Disposition: form-data; name="bio"\r\n'
+                b"\r\n"
+                b"<?php x ?>\r\n"
+                b"--XX--\r\n",
+                [(b"bio", b"<?php x ?>")],
+                [(b"avatar", b"avatar.gif", b"")],
+            ),
+            (
+                b"--XX\r\n"
+                b'Content-Disposition: form-data; name="a"\r\n'
+                b"\r\n"
+                b"--XX \t\r\n"
+                b'Content-Disposition: form-data; name="b"\r\n'
+                b"\r\n"
+                b"hi\r\n"
+                b"--XX--\r\n",
+                [(b"a", b""), (b"b", b"hi")],
+                [],
+            ),
+            (b'--XX\r\nContent-Disposition: form-data; name="only"\r\n\r\n--XX--\r\n', [(b"only", b"")], []),
+        ]
+        for body, expected_fields, expected_files in bodies:
+            for chunks in (
+                [body],
+                *([first, last] for first, last in split_all(body)),
+                [body[i : i + 1] for i in range(len(body))],
+            ):
+                self.make("XX")
+                for chunk in chunks:
+                    self.f.write(chunk)
+                self.f.finalize()
+                for name, value in expected_fields:
+                    self.assert_field(name, value)
+                for field_name, file_name, data in expected_files:
+                    self.assert_file(field_name, file_name, None, data)
+                self.assertEqual(self.fields, [])
+                self.assertEqual(self.files, [])
+
+    def test_part_data_starting_with_near_delimiter_is_preserved(self) -> None:
+        for payload in (b"-hello", b"--Xfoo", b"--XXfoo", b"--XX\rfoo", b"--XX-foo", b"--XX\r"):
+            body = b'--XX\r\nContent-Disposition: form-data; name="note"\r\n\r\n' + payload + b"\r\n--XX--\r\n"
+            for chunks in (
+                [body],
+                *([first, last] for first, last in split_all(body)),
+                [body[i : i + 1] for i in range(len(body))],
+            ):
+                self.make("XX")
+                for chunk in chunks:
+                    self.f.write(chunk)
+                self.f.finalize()
+                self.assert_field(b"note", payload)
+                self.assertEqual(self.fields, [])
+
     def test_preamble_after_leading_crlf_ignores_midline_hyphens_and_delimiters(self) -> None:
         data = (
             b"\r\n"
