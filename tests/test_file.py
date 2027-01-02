@@ -144,7 +144,7 @@ def test_windows_reserved_filenames_rejected(
             file.write(b"123456789012")
 
 
-@pytest.mark.parametrize("raw_name", [b"foo.:stream", b"foo.txt."])
+@pytest.mark.parametrize("raw_name", [b"foo.:stream", b"foo.txt.", b"foo.txt "])
 def test_windows_reserved_extensions_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_name: bytes) -> None:
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir()
