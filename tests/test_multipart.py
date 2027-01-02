@@ -1884,6 +1884,35 @@ class TestFormParser(unittest.TestCase):
         self.assert_field(b"a", b"first")
         self.assert_field(b"b", b"second")
 
+    def test_multipart_header_value_leading_spaces_splits(self) -> None:
+        body = (
+            b"--b\r\nContent-Disposition:"
+            + b" " * 50
+            + b'form-data; name="a"\r\n'
+            + b"X-Pad:"
+            + b" " * 50
+            + b"v\r\n"
+            + b"X-Empty:"
+            + b" " * 10
+            + b"\r\n\r\nfirst\r\n--b--\r\n"
+        )
+        for first, last in split_all(body):
+            self.make("b")
+            self.f.write(first)
+            self.f.write(last)
+            self.f.finalize()
+            self.assert_field(b"a", b"first")
+
+        self.make("b")
+        for idx in range(len(body)):
+            self.f.write(body[idx : idx + 1])
+        self.f.finalize()
+        self.assert_field(b"a", b"first")
+
+        self.make("b")
+        with self.assertRaisesRegex(MultipartParseError, "Maximum header size exceeded"):
+            self.f.write(b"--b\r\nX-Pad:" + b" " * 5000 + b"v\r\n\r\nx\r\n--b--\r\n")
+
     def test_multipart_near_delimiter_part_data_splits(self) -> None:
         payload = b"start\r\n--bX\r\n--b\rX\r\n--b-X\r\n--b\r"
         body = (
