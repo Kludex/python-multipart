@@ -194,6 +194,7 @@ every HTTP client.
 _AMPERSAND_RUN_RE = re.compile(rb"&+")
 _BOUNDARY_PADDING_RE = re.compile(rb"[ \t]+")
 _LEADING_CRLF_RE = re.compile(rb"[\r\n]+")
+_SPACE_RUN_RE = re.compile(rb" +")
 
 
 def _parseparam(s: str) -> list[str]:
@@ -1448,8 +1449,14 @@ class MultipartParser(BaseParser):
             elif state == HEADER_VALUE_START:
                 # Skip leading spaces.
                 if c == SPACE:
-                    advance_header_size()
-                    i += 1
+                    if i + 1 < length and data[i + 1] != SPACE:
+                        advance_header_size()
+                        i += 1
+                        continue
+                    match = _SPACE_RUN_RE.match(data, i, length)
+                    assert match is not None
+                    advance_header_size(match.end() - i)
+                    i = match.end()
                     continue
 
                 # Mark the start of the header value.

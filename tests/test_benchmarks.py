@@ -98,6 +98,22 @@ NEAR_DELIMITER = (
     + b"--\r\n"
 )
 NEAR_DELIMITER_CHUNKS = split(NEAR_DELIMITER)
+HEADER_SPACE_PADDING = (
+    (
+        b"--"
+        + SHORT_BOUNDARY
+        + b"\r\nContent-Disposition:"
+        + b" " * 4000
+        + b'form-data; name="f"\r\n'
+        + b"".join(f"X-{n}:".encode() + b" " * 4000 + b"v\r\n" for n in range(7))
+        + b"\r\nx\r\n"
+    )
+    * 8
+    + b"--"
+    + SHORT_BOUNDARY
+    + b"--\r\n"
+)
+HEADER_SPACE_PADDING_CHUNKS = split(HEADER_SPACE_PADDING)
 
 URLENCODED_LARGE = b"&".join(f"field{i}={'v' * 64}".encode() for i in range(100))
 URLENCODED_DUPLICATE_SEPARATORS = b"a=b" + b"&" * (256 * 1024)
@@ -147,6 +163,13 @@ def test_parse_multipart_boundary_padding() -> None:
 def test_parse_multipart_near_delimiter() -> None:
     parser = make_multipart_parser(SHORT_BOUNDARY)
     for chunk in NEAR_DELIMITER_CHUNKS:
+        parser.write(chunk)
+    parser.finalize()
+
+
+def test_parse_multipart_header_space_padding() -> None:
+    parser = make_multipart_parser(SHORT_BOUNDARY)
+    for chunk in HEADER_SPACE_PADDING_CHUNKS:
         parser.write(chunk)
     parser.finalize()
 
