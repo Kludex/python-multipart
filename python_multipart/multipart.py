@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
 import re
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 from enum import IntEnum, global_enum
 from io import BufferedRandom, BytesIO
 from numbers import Number
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, cast
 
 from .decoders import Base64Decoder, QuotedPrintableDecoder
@@ -195,6 +197,15 @@ _AMPERSAND_RUN_RE = re.compile(rb"&+")
 _BOUNDARY_PADDING_RE = re.compile(rb"[ \t]+")
 _LEADING_CRLF_RE = re.compile(rb"[\r\n]+")
 _SPACE_RUN_RE = re.compile(rb" +")
+
+
+# TODO: remove when dropping Python 3.12 (use `b":" in fname or ntpath.isreserved(fname)`).
+def _is_windows_reserved(fname: bytes) -> bool:
+    if b":" in fname:
+        return True
+    if sys.version_info >= (3, 13):  # pragma: no cover
+        return ntpath.isreserved(fname)
+    return fname.endswith((b".", b" ")) or PureWindowsPath(os.fsdecode(fname)).is_reserved()  # pragma: no cover
 
 
 def _parseparam(s: str) -> list[str]:
@@ -553,6 +564,8 @@ class File:
 
             # Build our filename.
             fname = self._file_base + self._ext if keep_extensions else self._file_base
+            if os.path is ntpath and _is_windows_reserved(fname):
+                raise FileError(f"Invalid filename: {fname!r}")
 
             path = os.path.join(os.fsencode(file_dir), fname)
             try:
@@ -567,6 +580,8 @@ class File:
             # Build options array.
             # Note that on Python 3, tempfile doesn't support byte names.  We
             # encode our paths using the default filesystem encoding.
+            if os.path is ntpath and keep_extensions and self._ext and _is_windows_reserved(b"tmp" + self._ext):
+                raise FileError(f"Invalid filename extension: {self._ext!r}")
             suffix = self._ext.decode(sys.getfilesystemencoding()) if keep_extensions else None
 
             if file_dir is None:
