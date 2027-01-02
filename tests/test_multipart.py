@@ -1008,6 +1008,57 @@ def test_multipart_near_delimiter_and_padding_callbacks_and_max_size() -> None:
         assert parse([data], max_size=cut) == expected
 
 
+def test_multipart_header_value_leading_spaces_splits() -> None:
+    body = (
+        b"--b\r\nContent-Disposition:"
+        + b" " * 50
+        + b'form-data; name="a"\r\n'
+        + b"X-Single: val\r\n"
+        + b"X-Pad:"
+        + b" " * 50
+        + b"v\r\n"
+        + b"X-Empty:"
+        + b" " * 10
+        + b"\r\n\r\nfirst\r\n--b--\r\n"
+    )
+
+    def parse(chunks: list[bytes]) -> list[tuple[bytes, bytes]]:
+        headers: list[tuple[bytes, bytes]] = []
+        field: list[bytes] = []
+        value: list[bytes] = []
+
+        def on_header_end() -> None:
+            headers.append((b"".join(field), b"".join(value)))
+            field.clear()
+            value.clear()
+
+        callbacks: MultipartCallbacks = {
+            "on_header_field": lambda d, s, e: field.append(d[s:e]),
+            "on_header_value": lambda d, s, e: value.append(d[s:e]),
+            "on_header_end": on_header_end,
+        }
+        parser = MultipartParser(b"b", callbacks)
+        for chunk in chunks:
+            parser.write(chunk)
+        parser.finalize()
+        return headers
+
+    expected = [
+        (b"Content-Disposition", b'form-data; name="a"'),
+        (b"X-Single", b"val"),
+        (b"X-Pad", b"v"),
+        (b"X-Empty", b""),
+    ]
+    assert parse([body]) == expected
+    for first, last in split_all(body):
+        assert parse([first, last]) == expected
+    assert parse([body[i : i + 1] for i in range(len(body))]) == expected
+
+    parser = MultipartParser(b"b", {})
+    with pytest.raises(MultipartParseError, match="Maximum header size exceeded"):
+        parser.write(b"--b\r\nX-Pad:" + b" " * 5000 + b"v\r\n\r\nx\r\n--b--\r\n")
+
+
 def test_multipart_events_do_not_depend_on_chunk_boundaries() -> None:
     data = (
         b"--boundary\r\n"
@@ -1883,35 +1934,6 @@ class TestFormParser(unittest.TestCase):
         self.f.finalize()
         self.assert_field(b"a", b"first")
         self.assert_field(b"b", b"second")
-
-    def test_multipart_header_value_leading_spaces_splits(self) -> None:
-        body = (
-            b"--b\r\nContent-Disposition:"
-            + b" " * 50
-            + b'form-data; name="a"\r\n'
-            + b"X-Pad:"
-            + b" " * 50
-            + b"v\r\n"
-            + b"X-Empty:"
-            + b" " * 10
-            + b"\r\n\r\nfirst\r\n--b--\r\n"
-        )
-        for first, last in split_all(body):
-            self.make("b")
-            self.f.write(first)
-            self.f.write(last)
-            self.f.finalize()
-            self.assert_field(b"a", b"first")
-
-        self.make("b")
-        for idx in range(len(body)):
-            self.f.write(body[idx : idx + 1])
-        self.f.finalize()
-        self.assert_field(b"a", b"first")
-
-        self.make("b")
-        with self.assertRaisesRegex(MultipartParseError, "Maximum header size exceeded"):
-            self.f.write(b"--b\r\nX-Pad:" + b" " * 5000 + b"v\r\n\r\nx\r\n--b--\r\n")
 
     def test_multipart_near_delimiter_part_data_splits(self) -> None:
         payload = b"start\r\n--bX\r\n--b\rX\r\n--b-X\r\n--b\r"
